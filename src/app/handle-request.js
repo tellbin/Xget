@@ -10,6 +10,7 @@
 
 import { handleDockerAuth } from '../protocols/docker.js';
 import { finalizeResponse } from '../response/finalize-response.js';
+import { renderHomepage } from '../response/homepage.js';
 import {
   createHomepageRedirect,
   normalizeEffectivePath,
@@ -32,6 +33,7 @@ import { createRequestContext } from './request-context.js';
  */
 export async function handleRequest(request, env, ctx) {
   let response;
+  let homepageNonce;
   const monitor = new PerformanceMonitor();
   const requestContext = createRequestContext(request, env);
   const { config, isCorsPreflight, isDocker, url } = requestContext;
@@ -69,8 +71,12 @@ export async function handleRequest(request, env, ctx) {
       addSecurityHeaders(headers);
       response = new Response('{}', { status: 200, headers });
     }
-    // Redirect root path or invalid platforms to GitHub repository
-    else if (url.pathname === '/' || url.pathname === '') {
+    // 只在读取根路径时提供指南，其他请求沿用原有跳转。
+    else if (url.pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
+      homepageNonce = crypto.randomUUID();
+      const body = request.method === 'HEAD' ? null : renderHomepage(url, homepageNonce);
+      response = new Response(body, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    } else if (url.pathname === '/' || url.pathname === '') {
       response = createHomepageRedirect();
     } else {
       const validation = validateRequest(request, url, config, requestContext);
@@ -194,7 +200,17 @@ export async function handleRequest(request, env, ctx) {
     });
   })();
 
-  return isProtocolRequest(requestContext)
-    ? responseWithCors
-    : addPerformanceHeaders(responseWithCors, monitor);
+  if (!homepageNonce && isProtocolRequest(requestContext)) {
+    return responseWithCors;
+  }
+
+  const result = addPerformanceHeaders(responseWithCors, monitor);
+  if (homepageNonce) {
+    // 公共安全头默认禁用脚本，仅允许本站生成的指南加载自己的样式和交互。
+    result.headers.set(
+      'Content-Security-Policy',
+      `default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'nonce-${homepageNonce}'; script-src 'nonce-${homepageNonce}'`
+    );
+  }
+  return result;
 }

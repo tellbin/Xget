@@ -1,18 +1,67 @@
 import { SELF } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
+import { PLATFORM_CATALOG } from '../src/config/platform-catalog.js';
+import { resolveTarget } from '../src/routing/resolve-target.js';
 
 describe('Xget Core Functionality', () => {
   describe('Basic Request Handling', () => {
-    it('should redirect root path to homepage', async () => {
-      const response = await SELF.fetch('https://example.com/', { redirect: 'manual' });
-      expect(response.status).toBe(302);
-      expect(response.headers.get('Location')).toBe('https://github.com/xixu-me/Xget');
+    it('首页使用当前站点地址展示转换示例和全部平台前缀', async () => {
+      const response = await SELF.fetch('https://example.com/?private=hidden', {
+        redirect: 'manual'
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
+      const html = await response.text();
+      expect(html).toContain('URL 转换规则指南');
+      expect(html).not.toContain('private=hidden');
+      expect(html).not.toContain('xget.xi-xu.me');
+      expect(html).toContain('https://crates.io/api/v1/crates/');
+      expect(html).toContain('id="instance" type="url" value="https://example.com"');
+      expect(html).toContain(
+        'data-url="https://github.com/microsoft/vscode/archive/refs/heads/main.zip"'
+      );
+      expect(html).toContain('https://example.com/cr/docker/…');
+      expect(html).toContain('https://example.com/ip/openai/…');
+      const csp = response.headers.get('Content-Security-Policy');
+      const nonce = csp?.match(/script-src 'nonce-([^']+)'/)?.[1];
+      expect(nonce).toBeTruthy();
+      expect(csp).toContain(`style-src 'nonce-${nonce}'`);
+      expect(html).toContain(`<style nonce="${nonce}">`);
+      expect(html).toContain(`<script nonce="${nonce}">`);
+    });
+
+    it('速查表中每条规则都能由 Worker 路由还原到对应平台', async () => {
+      const response = await SELF.fetch('https://example.com/');
+      const html = await response.text();
+      const platforms = [];
+      for (const [, source, target] of html.matchAll(
+        /data-source="([^"]+)" data-target="([^"]+)"/g
+      )) {
+        const path = target === '/jenkins/' ? 'current/update-center.json' : 'path/file';
+        const url = new URL(`${target + path}?v=1`, 'https://example.com');
+        const resolved = resolveTarget(url, url.pathname, PLATFORM_CATALOG);
+        if ('response' in resolved) throw new Error(`无效的加速前缀：${target}`);
+        expect(resolved.targetUrl).toBe(`${source + path}?v=1`);
+        platforms.push(resolved.platform);
+      }
+      expect(platforms.sort()).toEqual(Object.keys(PLATFORM_CATALOG).sort());
+    });
+
+    it('首页 HEAD 请求只返回响应头', async () => {
+      const response = await SELF.fetch('https://example.com/', {
+        method: 'HEAD',
+        redirect: 'manual'
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
+      expect(await response.text()).toBe('');
     });
 
     it('should redirect platform prefix without path to homepage', async () => {
       // Test with /gh (no trailing slash)
       const response1 = await SELF.fetch('https://example.com/gh', { redirect: 'manual' });
       expect(response1.status).toBe(302);
+      expect(response1.headers.get('Content-Security-Policy')).toContain("script-src 'none'");
       expect(response1.headers.get('Location')).toBe('https://github.com/xixu-me/Xget');
 
       // Test with /gh/ (with trailing slash)
